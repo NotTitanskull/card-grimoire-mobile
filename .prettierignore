@@ -1,0 +1,12 @@
+node_modules/
+.expo/
+dist/
+web-build/
+.idea/
+assets/
+package-lock.json
+AGENTS.md
+.claude/
+.codex/
+.agents/
+.aws/
