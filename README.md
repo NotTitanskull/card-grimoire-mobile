@@ -27,12 +27,12 @@ For a browser preview: `npx expo start --web`. The browser collection is separat
 - Collection changes persist locally and are shown only after a successful save. Form values remain available if saving fails.
 - Artwork uses Expo Image with native application-identification headers, memory/disk caching, fallback sources, loading feedback, and retry controls. Browser requests keep their normal browser identity.
 - Loading, empty, network-error, timeout, missing-artwork, and storage-error states.
-- Collection includes a Cards / Binders switch. The Binders + opens a name dialog; saved binders appear as tiles and can be opened. This step covers binder creation and opening; card assignment is not implemented yet.
+- Collection includes a Cards / Binders switch. Create and open named binders, then use Add cards to select owned variants and quantities. Edit quantities or remove assignments inside a binder. Copies remain in the collection and can be allocated only once across binders. Binder tiles show live copy totals; names and assignments persist locally.
 - Home, Collection, and Trade bottom navigation; the Collection floating + opens the add-card search flow. Card search slides up as a bottom drawer with a visible drag handle and native swipe dismissal; the browser preview supports closing, backdrop dismissal, Escape, and dragging the handle. Card details support back navigation.
 
 Trade comparison includes giving from owned entries, receiving through the card picker, quantities, and Scryfall USD estimates. Draft selections remain in memory across navigation, reset on restart, and never change inventory. Confirmation and history are not implemented in this step.
 
-No login, binder card assignment, trade completion/history, localization, or Firestore integration is included. Card images may need an internet connection even when the collection's saved text is available offline.
+No login, trade completion/history, localization, or Firestore integration is included. Card images may need an internet connection even when the collection's saved text is available offline.
 
 ## Project structure and naming
 
@@ -48,7 +48,7 @@ src/
     +not-found.jsx      Unmatched route handling
   screens/              Complete page components
   components/
-    binders/            Binder panel and creation dialog
+    binders/            Binder overview, contents, card picker, and creation dialog
     cards/              Card artwork, rows, and inventory form
     collection/         Collection entry controls and view switch
     common/             ActionButton, EmptyState, Feedback
@@ -131,7 +131,9 @@ References: [React components](https://react.dev/learn/your-first-component), [E
 
 | File                                                                                                     | Purpose                                                                                                                                             |
 | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [src/components/binders/BindersPanel.jsx](src/components/binders/BindersPanel.jsx)                       | Binder tiles, opening a binder, and the create-binder dialog. Binders currently store names only; assigning cards is not implemented.               |
+| [src/components/binders/BindersPanel.jsx](src/components/binders/BindersPanel.jsx)                       | Binder overview with live assigned-copy totals, creation, and navigation to collection-backed contents.                                             |
+| [src/components/binders/BinderContents.jsx](src/components/binders/BinderContents.jsx)                   | Shows assigned owned variants, copy controls, removal, and access to the card picker.                                                               |
+| [src/components/binders/BinderCardPicker.jsx](src/components/binders/BinderCardPicker.jsx)               | Filters unassigned owned copies, collects quantity, and preserves values when saving fails.                                                         |
 | [src/components/binders/CreateBinderDialog.jsx](src/components/binders/CreateBinderDialog.jsx)           | Binder-name dialog with validation feedback and a guarded asynchronous save. Keeps the entered name when saving fails.                              |
 | [src/components/cards/CardArtwork.jsx](src/components/cards/CardArtwork.jsx)                             | Shared Expo Image artwork display. Tries fallback URLs, caches images, shows loading/retry states, and identifies native requests.                  |
 | [src/components/cards/CardInventoryForm.jsx](src/components/cards/CardInventoryForm.jsx)                 | Ownership/receiving form for quantity, condition, and finish. Collection mode also captures purchase price, favorite, and trade availability.       |
@@ -152,7 +154,7 @@ References: [React components](https://react.dev/learn/your-first-component), [E
 | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [src/contexts/AppProviders.jsx](src/contexts/AppProviders.jsx)           | Composes the Collection, Binder, and Trade providers around the route tree so screens share application state.                                                 |
 | [src/contexts/CollectionContext.jsx](src/contexts/CollectionContext.jsx) | Loads and persists collection entries in AsyncStorage. Serializes writes, protects hydration, caches card snapshots, and separates state/action subscriptions. |
-| [src/contexts/BinderContext.jsx](src/contexts/BinderContext.jsx)         | Loads and persists binder names independently of cards. Protects hydration and serializes creation so successful saves are displayed in order.                 |
+| [src/contexts/BinderContext.jsx](src/contexts/BinderContext.jsx)         | Loads and persists names and owned-entry assignments. Serializes saves and reconciles allocations after collection changes.                                    |
 | [src/contexts/TradeContext.jsx](src/contexts/TradeContext.jsx)           | In-memory giving/receiving draft shared across tabs. Provides draft actions without writing collection storage; a full restart discards the draft.             |
 
 #### Rules, API, and helpers
@@ -160,7 +162,7 @@ References: [React components](https://react.dev/learn/your-first-component), [E
 | File                                                           | Purpose                                                                                                                                                                 |
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [src/domain/collectionRules.js](src/domain/collectionRules.js) | Pure ownership validation, saved-data parsing, variant matching, and immutable collection updates. Performs no network or storage operations.                           |
-| [src/domain/binderRules.js](src/domain/binderRules.js)         | Pure binder-name validation, duplicate detection, creation, and saved-data parsing. Does not assign cards or access storage.                                            |
+| [src/domain/binderRules.js](src/domain/binderRules.js)         | Pure binder validation, legacy-data parsing, owned-copy allocation limits, and reconciliation rules. Does not access storage or change owned quantities.                |
 | [src/domain/tradeRules.js](src/domain/tradeRules.js)           | Pure trade-line updates, quantity limits, price parsing, and estimates in integer cents. Missing market prices stay distinct from zero.                                 |
 | [src/hooks/useTradePrices.js](src/hooks/useTradePrices.js)     | React hook fetching prices for the distinct printing IDs in a trade. Handles cancellation, loading/error state, and retry without refetching for quantity-only changes. |
 | [src/services/scryfallApi.js](src/services/scryfallApi.js)     | Scryfall HTTP boundary: card normalization, search, printing lookup, and batched prices. Centralizes request pacing, cancellation, timeouts, and readable failures.     |
@@ -171,7 +173,7 @@ References: [React components](https://react.dev/learn/your-first-component), [E
 
 | File                                                               | Purpose                                                                                                                                            |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [tests/binderRules.test.mjs](tests/binderRules.test.mjs)           | Node tests for binder-name validation, duplicate handling, saved-data round trips, and rejection of corrupt data.                                  |
+| [tests/binderRules.test.mjs](tests/binderRules.test.mjs)           | Node tests for names, saved-data compatibility, allocation limits, variants, independent removal, and reconciliation after ownership changes.      |
 | [tests/collectionRules.test.mjs](tests/collectionRules.test.mjs)   | Node tests for immutable collection updates, variant metadata, valid quantities/prices/finishes, and compatibility with older saved entries.       |
 | [tests/tradeRules.test.mjs](tests/tradeRules.test.mjs)             | Node tests for owned-quantity limits, independent receiving variants, inventory non-mutation, and missing/zero/finish-specific prices.             |
 | [tests/cardImageSources.test.mjs](tests/cardImageSources.test.mjs) | Node tests for native/browser image headers, fallback ordering, older card snapshots, and back-face artwork selection.                             |
@@ -243,6 +245,12 @@ The description states the behavior, `@param` explains an input, `@returns` expl
 
 These changes avoid adding a state-management or data-fetching dependency. There is no measured phone performance claim: profile a release build before tuning batch sizes or adding more memoization. The app remains plain JavaScript with its existing Expo Router screens and UI.
 
+## Using binders
+
+Open **Collection -> Binders**, create/open a binder, and press **Add cards**. Select a printing/condition/finish variant from your owned collection, enter the number of unassigned copies, and save. Matching variants merge within the binder. The +/− controls edit an existing allocation; **Remove from binder** frees it without removing owned cards.
+
+Binder allocations reference collection entry IDs, keeping separate ownership variants distinct. Total assigned copies across all binders cannot exceed the number owned. If collection quantities shrink, earlier binders keep priority and later allocations are trimmed. Removing a collection entry clears its binder assignments. These changes save automatically; failed automatic saves show a retry action. Names from older mobile saves load with empty contents without changing their IDs or creation dates. Versioned binder storage remains independent of Firestore.
+
 ## Assignment mapping and demo
 
 | Requirement                      | Demonstration                                                                                     |
@@ -256,7 +264,7 @@ These changes avoid adding a state-management or data-fetching dependency. There
 
 Accessibility includes control labels and roles, readable contrast, scalable text, 48-point buttons, and live feedback. VoiceOver/TalkBack must still be checked on a real device. No localization/globalization extra-credit claim is made.
 
-Suggested demo: open Collection + → search Lightning Bolt → choose a card → choose an exact printing → set quantity, condition, finish, price and flags → save → reduce quantity in Collection → close/reopen app to show persistence → filter and remove with confirmation. Also demonstrate an empty query and a search with no matches.
+Suggested demo: open Collection + → search Lightning Bolt → choose a card → choose an exact printing → set quantity, condition, finish, price and flags → save → reduce quantity in Collection → close/reopen app to show persistence → filter and remove with confirmation. Also create a binder, assign two owned copies, reload to show persistence, and remove one binder assignment while keeping the collection intact. Demonstrate an empty query and a search with no matches.
 
 Submit the separate Analyze New Technologies paper and present on the last day of class as required. This app does not satisfy those separate submission obligations by itself.
 
@@ -270,6 +278,6 @@ npm test
 npx expo export --platform web
 ```
 
-The unit tests cover collection data integrity, ownership validation, older saved-data compatibility, printing lookup, native image headers, and image fallback ordering. Browser validation is useful but does not establish native phone behavior. Before presentation, test keyboard behavior, image loading, navigation, persistence after relaunch, offline errors, and screen reader navigation in Expo Go.
+The unit tests cover collection data integrity, ownership validation, older saved-data compatibility, binder allocation limits and reconciliation, printing lookup, native image headers, and image fallback ordering. Browser validation is useful but does not establish native phone behavior. Before presentation, test keyboard behavior, image loading, navigation, persistence after relaunch, offline errors, and screen reader navigation in Expo Go.
 
 Data and images: [Scryfall](https://scryfall.com/docs/api). Magic: The Gathering belongs to Wizards of the Coast. This unofficial student app is not affiliated with either organization.

@@ -116,17 +116,27 @@ export function CollectionProvider({ children }) {
     [],
   );
 
+  /**
+   * Read current ownership inside queued binder writes, avoiding a stale rendered snapshot.
+   * @returns Latest entries and hydration readiness; callers must not mutate these entries.
+   */
+  const getSnapshot = useCallback(
+    () => ({ entries: entriesRef.current, ready: readyRef.current }),
+    [],
+  );
+
   // Action-only consumers do not subscribe to every inventory change.
   const actions = useMemo(
     () => ({
       retryLoad: load,
+      getSnapshot,
       cacheCards,
       findCard,
       add: (card, details = {}) => mutate((current) => addCard(current, card, details)),
       updateQuantity: (id, quantity) => mutate((current) => setQuantity(current, id, quantity)),
       remove: (id) => mutate((current) => removeCard(current, id)),
     }),
-    [load, cacheCards, findCard, mutate],
+    [load, cacheCards, findCard, mutate, getSnapshot],
   );
   const state = useMemo(() => ({ entries, ready, loadError }), [entries, ready, loadError]);
 
@@ -152,7 +162,7 @@ export function useCollection() {
 /**
  * Read stable collection commands without subscribing to inventory changes.
  *
- * @returns Retry, card-cache, add, quantity-update, and removal actions.
+ * @returns Retry, latest-snapshot, card-cache, add, quantity-update, and removal actions.
  * @throws If called outside CollectionProvider.
  */
 export function useCollectionActions() {

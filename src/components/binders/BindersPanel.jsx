@@ -1,19 +1,12 @@
 /**
- * @file Binder tiles, opening a binder, and the create-binder dialog. Binders currently store names
- * only; assigning cards is not implemented.
+ * @file Binder overview with live assigned-copy totals, binder creation, and navigation into
+ * collection-backed binder contents.
  */
 
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import BinderContents from '@/components/binders/BinderContents';
 import CreateBinderDialog from '@/components/binders/CreateBinderDialog';
 import ActionButton from '@/components/common/ActionButton';
 import EmptyState from '@/components/common/EmptyState';
@@ -22,30 +15,14 @@ import { useBinders } from '@/contexts/BinderContext';
 import { colors, styles } from '@/styles/theme';
 
 /**
- * Show saved binder names, a selected binder placeholder, or the new-binder dialog.
+ * Show saved binder tiles, live assigned contents, or the new-binder dialog.
  */
 export default function BindersPanel() {
-  const { binders, ready, loadError, retryLoad } = useBinders();
+  const { binders, ready, loadError, retryLoad, syncError, retrySync } = useBinders();
   const [creating, setCreating] = useState(false);
   const [activeId, setActiveId] = useState(null);
   const active = binders.find((binder) => binder.id === activeId);
-  if (active)
-    return (
-      <ScrollView style={styles.page} contentContainerStyle={styles.content}>
-        <ActionButton secondary label="Back to binders" onPress={() => setActiveId(null)} />
-        <View style={styles.row}>
-          <MaterialIcons name="menu-book" size={30} color={colors.gold} />
-          <Text accessibilityRole="header" style={[styles.heading, { flex: 1 }]}>
-            {active.name}
-          </Text>
-        </View>
-        <Text style={styles.muted}>0 copies assigned</Text>
-        <EmptyState
-          title="No cards assigned yet"
-          message="This binder is ready for your collection."
-        />
-      </ScrollView>
-    );
+  if (active) return <BinderContents binder={active} onBack={() => setActiveId(null)} />;
   return (
     <View style={styles.page}>
       <FlatList
@@ -62,6 +39,10 @@ export default function BindersPanel() {
               {binders.length} {binders.length === 1 ? 'binder' : 'binders'} · saved on this device
             </Text>
             <Feedback error message={loadError} />
+            <Feedback error message={syncError} />
+            {!!syncError && (
+              <ActionButton secondary label="Retry saving binder counts" onPress={retrySync} />
+            )}
             {!!loadError && <ActionButton label="Retry loading binders" onPress={retryLoad} />}
           </View>
         }
@@ -75,31 +56,36 @@ export default function BindersPanel() {
             />
           )
         }
-        renderItem={({ item }) => (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Open binder ${item.name}`}
-            onPress={() => setActiveId(item.id)}
-            style={({ pressed }) => [local.tile, pressed && { opacity: 0.75 }]}
-          >
-            <View
-              style={{
-                flexDirection: 'row',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
+        renderItem={({ item }) => {
+          const copies = item.assignments.reduce((sum, assignment) => sum + assignment.quantity, 0);
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open binder ${item.name}`}
+              onPress={() => setActiveId(item.id)}
+              style={({ pressed }) => [local.tile, pressed && { opacity: 0.75 }]}
             >
-              <View style={local.icon}>
-                <MaterialIcons name="menu-book" size={25} color={colors.gold} />
+              <View
+                style={{
+                  flexDirection: 'row',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
+              >
+                <View style={local.icon}>
+                  <MaterialIcons name="menu-book" size={25} color={colors.gold} />
+                </View>
+                <MaterialIcons name="chevron-right" size={24} color={colors.gold} />
               </View>
-              <MaterialIcons name="chevron-right" size={24} color={colors.gold} />
-            </View>
-            <View style={{ gap: 6 }}>
-              <Text style={styles.heading}>{item.name}</Text>
-              <Text style={styles.muted}>0 copies assigned</Text>
-            </View>
-          </Pressable>
-        )}
+              <View style={{ gap: 6 }}>
+                <Text style={styles.heading}>{item.name}</Text>
+                <Text style={styles.muted}>
+                  {copies} {copies === 1 ? 'copy' : 'copies'} assigned
+                </Text>
+              </View>
+            </Pressable>
+          );
+        }}
       />
       <Pressable
         accessibilityRole="button"

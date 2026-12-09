@@ -1,10 +1,10 @@
 /**
- * @file Pure binder-name validation, duplicate detection, creation, and saved-data parsing. Does not
- * assign cards or access storage.
+ * @file Pure binder validation, saved-data parsing, and owned-copy allocation rules. Binder assignments
+ * reference collection entry IDs and never modify inventory or access storage.
  */
 
 /**
- * Versioned device-storage key for named binder records, separate from collection entries.
+ * Versioned storage key for binder names and allocations, separate from collection entries.
  */
 export const BINDERS_KEY = '@card-grimoire/mobile-binders/v1';
 
@@ -38,11 +38,11 @@ export function addBinder(binders, value, id, createdAt = new Date().toISOString
     throw new Error('A binder with that name already exists. Choose another name.');
   if (typeof id !== 'string' || !id || binders.some((binder) => binder.id === id))
     throw new Error('Could not create a unique binder. Try again.');
-  return [...binders, { id, name, createdAt }];
+  return [...binders, { id, name, createdAt, assignments: [] }];
 }
 
 /**
- * Read and validate the versioned binder-name storage document.
+ * Read the versioned binder document, defaulting older name-only binders to empty assignments.
  *
  * @param raw - Saved JSON text, or null for no saved binders.
  * @returns Validated binder records.
@@ -65,5 +65,133 @@ export function parseBinders(raw) {
       throw new Error('Invalid saved binder.');
     ids.add(binder.id);
   }
-  return data.binders;
+  return data.binders.map((binder) => {
+    const assignments = binder.assignments === undefined ? [] : binder.assignments;
+    if (!Array.isArray(assignments)) throw new Error('Invalid saved binder assignments.');
+    const entryIds = new Set();
+    for (const assignment of assignments) {
+      if (
+        !assignment ||
+        typeof assignment.entryId !== 'string' ||
+        !assignment.entryId ||
+        entryIds.has(assignment.entryId) ||
+        !Number.isSafeInteger(assignment.quantity) ||
+        assignment.quantity < 1 ||
+        assignment.quantity > 9999
+      )
+        throw new Error('Invalid saved binder assignment.');
+      entryIds.add(assignment.entryId);
+    }
+    return { ...binder, assignments };
+  });
+}
+
+/**
+ * Remove assignments for missing entries and cap total allocations to currently owned copies.
+ * Earlier binders keep priority when collection quantities shrink. Unchanged objects are reused.
+ *
+ * @param binders - Validated binder records in saved order.
+ * @param entries - Current collection entries; entry IDs distinguish ownership variants.
+ * @returns Reconciled binders; the original array is returned when nothing changed.
+ */
+export function reconcileBinders(binders, entries) {
+  const remaining = new Map(entries.map((entry) => [entry.id, entry.quantity]));
+  let changed = false;
+  const next = binders.map((binder) => {
+    let binderChanged = false;
+    const assignments = [];
+    for (const assignment of binder.assignments) {
+      const quantity = Math.min(assignment.quantity, remaining.get(assignment.entryId) || 0);
+      if (quantity !== assignment.quantity) binderChanged = true;
+      if (!quantity) continue;
+      remaining.set(assignment.entryId, remaining.get(assignment.entryId) - quantity);
+      assignments.push(quantity === assignment.quantity ? assignment : { ...assignment, quantity });
+    }
+    if (!binderChanged) return binder;
+    changed = true;
+    return { ...binder, assignments };
+  });
+  return changed ? next : binders;
+}
+
+/**
+ * Count copies available after subtracting allocations in other binders.
+ *
+ * @param binders - Reconciled binder records.
+ * @param entries - Current owned entries.
+ * @param excludedBinderId - Optional binder whose existing allocations remain available to itself.
+ * @returns A map of entry IDs to available quantities (zero or greater).
+ */
+export function availableBinderCopies(binders, entries, excludedBinderId = null) {
+  const available = new Map(entries.map((entry) => [entry.id, entry.quantity]));
+  for (const binder of binders) {
+    if (binder.id === excludedBinderId) continue;
+    for (const assignment of binder.assignments) {
+      available.set(
+        assignment.entryId,
+        Math.max(0, (available.get(assignment.entryId) || 0) - assignment.quantity),
+      );
+    }
+  }
+  return available;
+}
+
+/**
+ * Set one binder allocation; quantity zero removes it without deleting collection copies.
+ *
+ * @param binders - Current validated binder records.
+ * @param binderId - Binder being edited.
+ * @param entryId - Ownership-entry ID, not a printing ID.
+ * @param quantity - Requested total in this binder, including zero for removal.
+ * @param entries - Latest collection entries used to enforce ownership limits.
+ * @returns Updated binders without mutating the inputs.
+ * @throws If the binder is missing or quantity exceeds the unallocated owned copies.
+ */
+export function setBinderQuantity(binders, binderId, entryId, quantity, entries) {
+  if (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > 9999)
+    throw new Error('Choose a whole-number binder quantity from 0 to 9,999.');
+  const current = reconcileBinders(binders, entries);
+  const binder = current.find((item) => item.id === binderId);
+  if (!binder)
+    throw new Error('This binder could not be found. Return to your binders and try again.');
+  if (typeof entryId !== 'string' || !entryId)
+    throw new Error('Choose a card from your collection.');
+  const maximum = availableBinderCopies(current, entries, binderId).get(entryId) || 0;
+  if (quantity > maximum)
+    throw new Error(
+      `Only ${maximum} ${maximum === 1 ? 'copy is' : 'copies are'} available for this binder. Check your collection and other binders.`,
+    );
+  const existing = binder.assignments.find((item) => item.entryId === entryId);
+  if ((existing?.quantity || 0) === quantity) return current;
+  const assignments =
+    quantity === 0
+      ? binder.assignments.filter((item) => item.entryId !== entryId)
+      : existing
+        ? binder.assignments.map((item) =>
+            item.entryId === entryId ? { ...item, quantity } : item,
+          )
+        : [...binder.assignments, { entryId, quantity }];
+  return current.map((item) => (item.id === binderId ? { ...item, assignments } : item));
+}
+
+/**
+ * Add copies to a binder, merging with its existing allocation of that ownership variant.
+ *
+ * @param binders - Current binder records.
+ * @param binderId - Destination binder ID.
+ * @param entryId - Ownership-entry ID to allocate.
+ * @param quantity - Positive number of additional copies.
+ * @param entries - Latest owned entries.
+ * @returns Updated binder records; collection quantities are unchanged.
+ * @throws If the added quantity is invalid or not enough owned copies remain available.
+ */
+export function addCardsToBinder(binders, binderId, entryId, quantity, entries) {
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 9999)
+    throw new Error('Choose a whole-number quantity from 1 to 9,999.');
+  const current = reconcileBinders(binders, entries);
+  const existing =
+    current
+      .find((binder) => binder.id === binderId)
+      ?.assignments.find((item) => item.entryId === entryId)?.quantity || 0;
+  return setBinderQuantity(current, binderId, entryId, existing + quantity, entries);
 }
